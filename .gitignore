@@ -1,0 +1,34 @@
+# Secrets
+.env
+.env.*
+.dev.vars
+.dev.vars.*
+*.key
+*.pem
+credentials.json
+secrets.json
+
+# Cloudflare / Wrangler local state
+.wrangler/
+
+# Dependencies / cache
+node_modules/
+.cache/
+dist/
+
+# Backups / exports
+*.bak
+*.backup
+*.old
+*.zip
+
+# OS / editor
+Thumbs.db
+desktop.ini
+.DS_Store
+.vscode/
+.idea/
+
+# Temporary files
+*.tmp
+*.temp
