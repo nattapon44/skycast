@@ -41,3 +41,8 @@
     backface-visibility:hidden;
   }
 }
+
+/* Compact language control; retain existing focus and reduced-motion rules. */
+.language-switch{display:flex;gap:4px;flex-shrink:0}.language-switch button{padding:6px 10px;min-width:44px;font-size:13px}.language-switch button[aria-pressed=true]{background:var(--navy);color:#fff;border-color:var(--navy)}
+html[lang=en] .hour{flex-basis:94px}html[lang=en] .daily-row>span{min-width:0;overflow-wrap:anywhere}
+@media(max-width:600px){header{gap:10px;flex-wrap:wrap}.language-switch{margin-left:auto}.unit{letter-spacing:0}.section-head{flex-wrap:wrap}.world-heading>div{min-width:0}.world-heading button{flex-shrink:0}html[lang=en] .daily-row{grid-template-columns:48px 24px minmax(0,1fr) 62px 32px;gap:4px}.ask-footer{flex-wrap:wrap;gap:4px 10px}}
