@@ -16,6 +16,13 @@ const ASK_SKY_ENDPOINT = 'https://skycast-ask-sky.nattapon-su.workers.dev/ask';
  function resize(){if(!panel.open)return;const v=window.visualViewport,keyboard=panel.dataset.keyboard==='true';panel.style.setProperty('--ask-available',`${keyboard?(v?.height||innerHeight):innerHeight}px`);panel.style.setProperty('--ask-top',`${keyboard?(v?.offsetTop||0):0}px`);}
  launcher.onclick=()=>{restoreFocus=document.activeElement;if(!panel.open)panel.show();resize();controls();const log=q('#ask-log');requestAnimationFrame(()=>{log.scrollTop=log.scrollHeight;});q('#ask-question').focus();};const closeButton=q('#ask-close');const closePanel=e=>{e?.preventDefault();q('#ask-question')?.blur();if(panel.open)panel.close();};closeButton.addEventListener('pointerdown',closePanel);closeButton.addEventListener('click',closePanel);panel.addEventListener('close',()=>restoreFocus?.focus());panel.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();panel.close();}});
  window.visualViewport?.addEventListener('resize',resize);window.addEventListener('resize',resize);const askQuestion=q('#ask-question');let keyboardResizeTimer;askQuestion.addEventListener('focus',()=>{panel.dataset.keyboard='true';resize();requestAnimationFrame(resize);clearTimeout(keyboardResizeTimer);keyboardResizeTimer=setTimeout(resize,300);});askQuestion.addEventListener('blur',()=>{clearTimeout(keyboardResizeTimer);delete panel.dataset.keyboard;resize();});
+ // Blurring the input resizes the compact sheet and moves the button before click.
+ panel.addEventListener('pointerdown',event=>{
+  if(event.button===0 && document.activeElement===askQuestion &&
+     matchMedia('(max-width:430px)').matches && event.target.closest('button')){
+   event.preventDefault();
+  }
+ });
  function bubble(role,text){const p=document.createElement('p');p.className='ask-bubble '+role;p.textContent=text;p.setAttribute('aria-label',role==='user'?I18n.t('คุณ'):'Ask SKY');q('#ask-log').append(p);q('#ask-log').scrollTop=q('#ask-log').scrollHeight;q('#ask-welcome').hidden=true;return p;}
 
  function reveal(answer,signal,language){
