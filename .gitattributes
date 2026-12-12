@@ -1,2 +1,11 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Keep release checkouts byte-identical to the reviewed runtime on every platform.
+/index.html text eol=lf
+/style.css text eol=lf
+/*.js text eol=lf
+/solar.js text eol=crlf
+/vendor/maplibre-6.8.0/* text eol=lf
+# Preserve the upstream line endings embedded in the collected license notices.
+/vendor/maplibre-6.8.0/THIRD-PARTY-NOTICES.txt -text !eol

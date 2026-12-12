@@ -11,7 +11,7 @@
   const id=typeof value==='string'&&/^(0|[1-9]\d*)$/.test(value)?Number(value):value;
   return typeof id==='number'&&Number.isInteger(id)&&id>=0&&id<anchors.length?anchors[id]:null;
  }
- let map,ready=false,focus=null,focusController,focusVersion=0,networkPromise,network=read(CACHE)||read('skycast:globalTempCache:v1'),pending=null;
+ let map,ready=false,focus=null,focusController,focusVersion=0,networkPromise,network=read(CACHE)||read('skycast:globalTempCache:v1'),networkChecked=false;
  const previews=new Map(), reduced=()=>matchMedia('(prefers-reduced-motion: reduce)').matches;
  const messages=new Map();let summaryState=null,cardState=null;
  function message(selector,view){messages.set(selector,view);$(selector).textContent=view();}
@@ -23,14 +23,14 @@
  const worldZoom=()=>Math.log2(Math.max($('#globe').clientWidth*.9,$('#globe').clientHeight*1.45)/512);
  function summary(l,data){summaryState=[l,data];const c=data?.current;if(!c)return;$('#location-summary').innerHTML='<b>◎ '+esc(displayName(l))+'</b><span>'+num(c.temperature_2m)+I18n.t('° · รู้สึกเหมือน ')+num(c.apparent_temperature)+I18n.t('°</span><span>☂ ฝน ')+num(data.daily?.precipitation_probability_max?.[0])+I18n.t('%</span><span>ความชื้น ')+num(c.relative_humidity_2m)+I18n.t('%</span><span>ลม ')+num(c.wind_speed_10m)+' km/h</span>';}
  function camera(l,world=false){if(!ready)return;const options={center:world?[0,12]:[l.longitude+360*Math.round((map.getCenter().lng-l.longitude)/360),l.latitude],zoom:world?worldZoom():3.2,bearing:0,pitch:0,duration:1100};if(reduced())map.jumpTo(options);else map.flyTo(options);}
- function showSelection(l,fly=true){focus=l;syncSave();if(!ready)return;map.getSource('skycast-selected').setData(collection([feature(l)]));map.setPaintProperty('skycast-temperatures','text-opacity',.35);map.setPaintProperty('skycast-temperatures','icon-opacity',.35);if(fly)camera(l);clearTimeout(haloTimer);if(!reduced()){map.setPaintProperty('skycast-selected-ring','circle-radius',39);haloTimer=setTimeout(()=>{if(ready)map.setPaintProperty('skycast-selected-ring','circle-radius',30);},250);}}
- function clearFocus(){focusVersion++;focusController?.abort();focus=null;pending=null;syncSave();$('#focus-card').hidden=true;if(ready){map.getSource('skycast-selected').setData(collection([]));map.setPaintProperty('skycast-temperatures','text-opacity',1);map.setPaintProperty('skycast-temperatures','icon-opacity',1);}}
+ function showSelection(l,fly=true){focus=l;syncSave();if(!ready||!map.getLayer('skycast-selected-ring'))return;map.getSource('skycast-selected').setData(collection([feature(l)]));map.setPaintProperty('skycast-temperatures','text-opacity',.35);map.setPaintProperty('skycast-temperatures','icon-opacity',.35);if(fly)camera(l);clearTimeout(haloTimer);if(!reduced()){map.setPaintProperty('skycast-selected-ring','circle-radius',39);haloTimer=setTimeout(()=>{if(ready)map.setPaintProperty('skycast-selected-ring','circle-radius',30);},250);}}
+ function clearFocus(){focusVersion++;focusController?.abort();focus=null;syncSave();$('#focus-card').hidden=true;if(ready&&map.getLayer('skycast-selected-dot')){map.getSource('skycast-selected').setData(collection([]));map.setPaintProperty('skycast-temperatures','text-opacity',1);map.setPaintProperty('skycast-temperatures','icon-opacity',1);}}
  function card(l,data=null,message=()=>I18n.t('กำลังโหลดอากาศ…'),retry=false){
  cardState=[l,data,message,retry];const box=$('#focus-card');box.hidden=false;
  const c=data?.current,d=data?.daily;if(data){summary(l,data);renderSaved();}
  box.innerHTML=I18n.template`<p class="eyebrow">สถานที่ที่เลือก</p><h3>${esc(displayName(l))}</h3><p class="focus-coords">${coordinates(l)}</p>${c?I18n.template`<div class="focus-temperature">${num(c.temperature_2m)}°<span>${condition(c.weather_code)[1]}</span></div><p>${condition(c.weather_code)[0]} · รู้สึกเหมือน ${num(c.apparent_temperature)}°</p><div class="focus-metrics"><span>ความชื้น <b>${num(c.relative_humidity_2m)}%</b></span><span>ลม <b>${num(c.wind_speed_10m)} km/h</b></span><span>ฝนปัจจุบัน <b>${num(c.precipitation,1)} mm</b></span><span>โอกาสฝนวันนี้ <b>${num(d?.precipitation_probability_max?.[0])}%</b></span></div><p class="focus-time">ข้อมูล ${timeLabel(c.time)} · ${esc(data.timezone||I18n.t('เวลาท้องถิ่น'))}</p>`:''}<p class="focus-message">${esc(message())}</p><div class="focus-actions">${retry?I18n.t('<button data-action="retry">ลองอีกครั้ง</button>'):''}<button class="primary" data-action="full">ดูพยากรณ์เต็ม ↓</button><button data-action="clear">ยกเลิกการเลือก</button><button data-action="save">${isSaved(l)?I18n.t('★ บันทึกแล้ว'):I18n.t('☆ บันทึกเมือง')}</button></div>`;
  }
- async function fetchJSON(q,signal){const r=await fetch('https://api.open-meteo.com/v1/forecast?'+q,{signal});if(!r.ok)throw Error('weather');return r.json();}
+ async function fetchJSON(q,signal){const r=await fetch('https://api.open-meteo.com/v1/forecast?'+q,{signal});if(!r.ok)throw Object.assign(Error('weather'),{status:r.status});return r.json();}
  async function preview(l,force=false){
  if(same(focus,l)&&focusController&&!force)return;
  const id=++focusVersion;focusController?.abort();focusController=new AbortController();const controller=focusController;
@@ -39,16 +39,59 @@
  if(id===focusVersion)card(l,data,()=>'');
  }catch{if(id===focusVersion)card(l,null,()=>I18n.t('โหลดอากาศของจุดนี้ไม่สำเร็จ กรุณาลองอีกครั้ง'),true);}finally{clearTimeout(timeout);if(id===focusVersion)focusController=null;}
  }
- function drawNetwork(){highlights();renderSaved();if(!ready)return;const points=Array.isArray(network?.points)?network.points:[];map.getSource('skycast-global').setData(collection(points.filter(p=>anchorForId(p?.id)&&valid(p.temperature)).map(p=>feature(p,{id:anchorForId(p.id).id,name:p.name,temperature:p.temperature,weatherCode:p.weatherCode,label:num(p.temperature)+'°',rank:p.rank}))));}
- async function batches(){const results=[];for(let start=0;start<anchors.length;start+=BATCH){const group=anchors.slice(start,start+BATCH);const data=await fetchJSON(new URLSearchParams({latitude:group.map(p=>p.latitude).join(','),longitude:group.map(p=>p.longitude).join(','),current:'temperature_2m,weather_code,precipitation,wind_speed_10m,wind_direction_10m,cloud_cover',forecast_days:'1'}),AbortSignal.timeout(20000));if(!Array.isArray(data)||data.length!==group.length)throw Error('batch');results.push(...group.map((p,i)=>({...p,temperature:data[i].current?.temperature_2m,weatherCode:data[i].current?.weather_code,precipitation:data[i].current?.precipitation,wind:data[i].current?.wind_speed_10m,windDirection:data[i].current?.wind_direction_10m,cloudCover:data[i].current?.cloud_cover})));}return results;}
- async function loadNetwork(force=false){
- if(networkPromise)return networkPromise;
- const stamp=entry=>new Intl.DateTimeFormat(I18n.locale,{dateStyle:'short',timeStyle:'short'}).format(new Date(entry.timestamp));
- if(!force&&network?.version===2&&Array.isArray(network?.points)&&Date.now()-network.timestamp<TTL){drawNetwork();message('#global-status',()=>I18n.template`อุณหภูมิจาก ${network.points.filter(p=>valid(p.temperature)).length} จุดทั่วโลก · บันทึก ${stamp(network)}`);return;}
- $('#global-refresh').disabled=true;message('#global-status',()=>I18n.t('กำลังโหลดอุณหภูมิทั่วโลก…'));
- networkPromise=(async()=>{try{const points=await batches();if(!points.some(p=>valid(p.temperature)))throw Error('empty');network={version:2,timestamp:Date.now(),points};save(CACHE,network);drawNetwork();message('#global-status',()=>I18n.template`อุณหภูมิจาก ${points.filter(p=>valid(p.temperature)).length} จุดทั่วโลก · บันทึก ${stamp(network)}`);}catch{drawNetwork();message('#global-status',()=>network?.points?.length?I18n.template`กำลังแสดงอุณหภูมิทั่วโลกที่บันทึกไว้ · ${stamp(network)}`:I18n.t('โหลดอุณหภูมิทั่วโลกไม่สำเร็จ ยังแตะแผนที่เพื่อดูอากาศได้'));}finally{$('#global-refresh').disabled=false;networkPromise=null;}})();return networkPromise;
+ function readings(entry){return (Array.isArray(entry?.points)?entry.points:[]).filter(p=>anchorForId(p?.id)&&valid(p.temperature));}
+ function drawNetwork(){
+  highlights();renderSaved();
+  const points=readings(network);
+  const badge=$('#temperature-status');
+  badge.hidden=points.length===anchors.length;
+  message('#temperature-status',()=>points.length?points.length+'/'+anchors.length:networkChecked?I18n.t('ไม่พร้อมใช้งาน'):'…');
+  const source=map?.getSource('skycast-global');
+  if(!source)return;
+  const features=points.map(p=>{
+   const anchor=anchorForId(p.id);
+   return feature(anchor,{id:anchor.id,name:anchor.name,rank:anchor.rank,temperature:p.temperature,weatherCode:p.weatherCode,label:num(p.temperature)+'°'});
+  });
+  source.setData(collection(features));
  }
- document.addEventListener('skycast:location',e=>{focusVersion++;focusController?.abort();focusController=null;pending=e.detail;showSelection(e.detail);card(e.detail);});
+ async function batches(progress){
+  const results=[];
+  for(let start=0;start<anchors.length;start+=BATCH){
+   const group=anchors.slice(start,start+BATCH);
+   const query=new URLSearchParams({latitude:group.map(p=>p.latitude).join(','),longitude:group.map(p=>p.longitude).join(','),current:'temperature_2m,weather_code,precipitation,wind_speed_10m,wind_direction_10m,cloud_cover',forecast_days:'1'});
+   try{
+    const data=await fetchJSON(query,AbortSignal.timeout(20000));
+    if(!Array.isArray(data)||data.length!==group.length)continue;
+    results.push(...group.map((p,i)=>({...p,temperature:data[i]?.current?.temperature_2m,weatherCode:data[i]?.current?.weather_code,precipitation:data[i]?.current?.precipitation,wind:data[i]?.current?.wind_speed_10m,windDirection:data[i]?.current?.wind_direction_10m,cloudCover:data[i]?.current?.cloud_cover})));
+    progress(results);
+   }catch(error){if(error.status===429)break;}
+  }
+  return results;
+ }
+ async function loadNetwork(force=false){
+  if(networkPromise)return networkPromise;
+  const stamp=entry=>new Intl.DateTimeFormat(I18n.locale,{dateStyle:'short',timeStyle:'short'}).format(new Date(entry.timestamp));
+  const report=()=>{drawNetwork();message('#global-status',()=>I18n.t('อุณหภูมิจาก')+' '+readings(network).length+'/'+anchors.length+' '+I18n.t('จุดทั่วโลก')+' · '+stamp(network));};
+  if(!force&&network?.version===2&&readings(network).length===anchors.length&&Date.now()-network.timestamp<TTL){report();return;}
+  $('#global-refresh').disabled=true;message('#global-status',()=>I18n.t('กำลังโหลดอุณหภูมิทั่วโลก…'));
+  networkPromise=(async()=>{try{
+   const previous=network;
+   const points=await batches(partial=>{
+    if(readings(previous).length||!readings({points:partial}).length)return;
+    network={version:2,timestamp:Date.now(),points:partial.slice()};report();
+   });
+   const next={version:2,timestamp:Date.now(),points};
+   const count=readings(next).length;
+   networkChecked=true;
+   if(count===anchors.length){network=next;save(CACHE,next);report();}
+   else if(count&&readings(network).length!==anchors.length){network=next;report();}
+   else{
+    drawNetwork();
+    message('#global-status',()=>readings(network).length?I18n.t('กำลังแสดงอุณหภูมิทั่วโลกที่บันทึกไว้')+' · '+stamp(network):I18n.t('โหลดอุณหภูมิทั่วโลกไม่สำเร็จ ยังแตะแผนที่เพื่อดูอากาศได้'));
+   }
+  }finally{$('#global-refresh').disabled=false;networkPromise=null;}})();return networkPromise;
+ }
+ document.addEventListener('skycast:location',e=>{focusVersion++;focusController?.abort();focusController=null;showSelection(e.detail);card(e.detail);});
  document.addEventListener('skycast:weather',e=>{const {location,data,stale}=e.detail;summary(location,data);renderSaved();if(same(focus,location))card(location,data,()=>stale?I18n.t('กำลังแสดงข้อมูลที่บันทึกไว้'):'');});
  $('#focus-card').addEventListener('click',e=>{const action=e.target.closest('[data-action]')?.dataset.action;if(action==='save'&&focus)toggleSaved(focus);else if(action==='clear')clearFocus();else if(action==='retry'&&focus)preview(focus,true);else if(action==='full'&&focus){load(focus);$('#weather').scrollIntoView({behavior:reduced()?'instant':'smooth',block:'start'});}});
  $('#world-reset').onclick=()=>camera(selected||DEFAULT,true);
@@ -79,8 +122,14 @@
  $('#saved-places').onclick=e=>{const b=e.target.closest('button');if(!b)return;if(b.hasAttribute('data-remove'))toggleSaved(saved[Number(b.dataset.remove)]);else if(b.hasAttribute('data-saved'))load(saved[Number(b.dataset.saved)]);};
  $('#earth-highlights').onclick=e=>{const b=e.target.closest('[data-highlight]');if(b){const l=anchorForId(b.dataset.highlight);if(l){preview(l);$('#globe').scrollIntoView({behavior:reduced()?'instant':'smooth',block:'center'});}}};
  function updateNight(){if(!ready||document.hidden)return;try{map.getSource('skycast-night')?.setData(SkycastSolar.night());}catch{message('#night-status',()=>I18n.t('แสดงกลางวัน–กลางคืนไม่ได้ในขณะนี้'));}}
- function setupNight(){try{map.addSource('skycast-night',{type:'geojson',data:SkycastSolar.night()});const before=map.getStyle().layers.find(l=>l.type==='symbol')?.id;map.addLayer({id:'skycast-night',type:'fill',source:'skycast-night',paint:{'fill-color':'#0b1f3a','fill-opacity':.28,'fill-antialias':false}},before);clearInterval(nightTimer);nightTimer=setInterval(updateNight,60000);}catch{message('#night-status',()=>I18n.t('แสดงกลางวัน–กลางคืนไม่ได้ในขณะนี้'));}}
+ function setupNight(){try{map.addSource('skycast-night',{type:'geojson',data:SkycastSolar.night()});const before=map.getStyle().layers.find(l=>l.type==='symbol')?.id;map.addLayer({id:'skycast-night',type:'fill',source:'skycast-night',layout:{visibility:nightOn?'visible':'none'},paint:{'fill-color':'#0b1f3a','fill-opacity':.28,'fill-antialias':false}},before);clearInterval(nightTimer);nightTimer=setInterval(updateNight,60000);}catch{message('#night-status',()=>I18n.t('แสดงกลางวัน–กลางคืนไม่ได้ในขณะนี้'));}}
  $('#night-toggle').onclick=()=>{nightOn=!nightOn;$('#night-toggle').setAttribute('aria-pressed',String(nightOn));if(map?.getLayer('skycast-night'))map.setLayoutProperty('skycast-night','visibility',nightOn?'visible':'none');};
+ const temperatures = $('#temperature-toggle');
+ temperatures.onclick=()=>{
+  const show = temperatures.getAttribute('aria-pressed') !== 'true';
+  temperatures.setAttribute('aria-pressed',String(show));
+  if(map?.getLayer('skycast-temperatures'))map.setLayoutProperty('skycast-temperatures','visibility',show?'visible':'none');
+ };
  document.addEventListener('visibilitychange',updateNight);
  window.addEventListener('pagehide',()=>{clearInterval(nightTimer);clearTimeout(haloTimer);});
  window.addEventListener('pageshow',e=>{if(e.persisted&&ready){updateNight();nightTimer=setInterval(updateNight,60000);}});
@@ -98,17 +147,71 @@
   renderSaved();highlights();localizeMapControls();
  });
 
+ // Keep SDK assets local so a file: document never has to start a cross-origin module worker.
+ function mapAsset(tag, url) {
+  return new Promise((resolve,reject)=>{
+   const el=document.createElement(tag);
+   const finish=ok=>{clearTimeout(timer);el.onload=null;el.onerror=null;
+    if(ok)resolve();else{el.remove();reject(Error('Map asset unavailable: '+url));}
+   };
+   const timer=setTimeout(()=>finish(false),15000);
+   el.onload=()=>finish(true);el.onerror=()=>finish(false);
+   if(tag==='link'){el.rel='stylesheet';el.href=url;}else el.src=url;
+   document.head.append(el);
+  });
+ }
+ // MapLibre routes worker tile requests through this protocol too. Preserve cancellation
+ // on pan/style changes and apply the deadline through response-body consumption.
+ function boundedBasemap(ml){
+  const prefix='skycast-basemap://', origin='https://tiles.openfreemap.org/';
+  ml.addProtocol('skycast-basemap',async(request,controller)=>{
+   const url=request.url.slice(prefix.length);
+   if(!url.startsWith(origin))throw Error('Unexpected basemap URL');
+   const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(15000)]);
+   const response=await fetch(url,{signal,headers:request.headers,credentials:'omit',cache:request.cache});
+   if(!response.ok)throw Object.assign(Error('Basemap HTTP '+response.status),{status:response.status});
+   const type=request.type;
+   const data=await (type==='json'?response.json():type==='image'||type==='arrayBuffer'?response.arrayBuffer():response.text());
+   return {data,cacheControl:response.headers.get('cache-control'),expires:response.headers.get('expires'),etag:response.headers.get('etag')};
+  });
+  return url=>({url:url.startsWith(origin)?prefix+url:url});
+ }
  async function init(){
- const css=document.createElement('link');css.rel='stylesheet';css.href=`https://unpkg.com/maplibre-gl@${VERSION}/dist/maplibre-gl.css`;document.head.append(css);
- let watchdog=setTimeout(()=>status(()=>I18n.t('ไม่สามารถโหลดแผนที่โลกได้ในขณะนี้ · ใช้การค้นหาเมืองด้านบนได้')),25000);
- try{const ml=await import(`https://unpkg.com/maplibre-gl@${VERSION}/dist/maplibre-gl.mjs`);const origin=selected||DEFAULT;
- map=new ml.Map({container:'globe',style:'https://tiles.openfreemap.org/styles/liberty',center:[0,12],zoom:worldZoom(),minZoom:-3,maxZoom:12,attributionControl:false,renderWorldCopies:true,canvasContextAttributes:{antialias:true}});
+ const unavailable=()=>I18n.t('ไม่สามารถโหลดแผนที่โลกได้ในขณะนี้ · ใช้การค้นหาเมืองด้านบนได้');
+ const loading=()=>I18n.t('กำลังโหลดแผนที่โลก…');
+ let watchdog,checking=false,workerReady=false;
+ function begin(){
+  clearTimeout(watchdog);checking=true;workerReady=false;
+  temperatures.disabled=true;$('#night-toggle').disabled=true;
+  status(loading);watchdog=setTimeout(()=>status(unavailable),25000);
+ }
+ begin();
+ try{
+ const vendor='vendor/maplibre-'+VERSION+'/maplibre-gl';
+ await Promise.all([mapAsset('link',vendor+'.css'),mapAsset('script',vendor+'.js')]);
+ const ml=window.skycastMapLibre;
+ map=new ml.Map({container:'globe',transformRequest:boundedBasemap(ml),style:'https://tiles.openfreemap.org/styles/liberty',center:[0,12],zoom:worldZoom(),minZoom:-3,maxZoom:12,attributionControl:false,renderWorldCopies:true,canvasContextAttributes:{antialias:true}});
  map.dragRotate.disable();map.touchZoomRotate.disableRotation();
  map.addControl(new ml.NavigationControl({showCompass:false}),'top-right');map.addControl(new ml.AttributionControl({compact:true}),'bottom-right');
  localizeMapControls();map.on('zoom',localizeMapControls);
  map.on('error',()=>status(()=>I18n.t('แผนที่บางส่วนโหลดไม่สำเร็จ · ยังใช้พยากรณ์ด้านล่างได้')));
+ // A completed source and a painted basemap demonstrate that the worker is responding.
+ // Other tiles, symbol fades and the optional satellite layer may still be busy.
+ map.on('sourcedata',e=>{if(e.sourceId==='skycast-global'&&e.sourceDataType==='content')workerReady=true;});
+ map.on('render',()=>{
+  if(!checking||!workerReady||!ready||!map.getSource('skycast-global')||!map.isSourceLoaded('skycast-global'))return;
+  const style=map.getStyle();
+  const baseSources=Object.keys(style.sources).filter(id=>!id.startsWith('skycast-'));
+  if(baseSources.length&&!baseSources.some(id=>map.isSourceLoaded(id))&&
+     !map.queryRenderedFeatures().some(f=>baseSources.includes(f.source)))return;
+  checking=false;clearTimeout(watchdog);temperatures.disabled=false;$('#night-toggle').disabled=!map.getLayer('skycast-night');
+  const current=messages.get('#map-status');
+  if(current===loading||current===unavailable)status(()=>'');
+ });
  map.on('style.load',()=>{
- map.setProjection({type:'mercator'});map.jumpTo({center:[0,12],zoom:worldZoom()});
+ const firstStyle=!ready;
+ if(!firstStyle)begin();
+ map.setProjection({type:'mercator'});if(firstStyle)map.jumpTo({center:[0,12],zoom:worldZoom()});
  // Keep OpenFreeMap geography and attribution, with only the sea recolored.
  if(map.getLayer('water'))map.setPaintProperty('water','fill-color','#b6d9ec');
  const colors=[['cold','#d2e6ff','#4779ae'],['cool','#d3f0f4','#488891'],['mild','#edf3f5','#7b929d'],['warm','#fce4b9','#ae7730'],['hot','#f8c9b7','#b56343']];
@@ -117,8 +220,19 @@
  map.addLayer({id:'skycast-temperatures',type:'symbol',source:'skycast-global',filter:['==',['get','rank'],0],layout:{'icon-image':['step',['get','temperature'],'skycast-cold',5,'skycast-cool',18,'skycast-mild',26,'skycast-warm',33,'skycast-hot'],'text-field':['get','label'],'text-font':['Noto Sans Regular'],'text-size':14,'text-padding':8,'icon-allow-overlap':false,'text-allow-overlap':false,'icon-text-fit':'both','icon-text-fit-padding':[4,7,4,7]},paint:{'text-color':['step',['get','temperature'],'#144879',15,'#0b1f3a',30,'#8a3c14']}});
  map.addLayer({id:'skycast-selected-ring',type:'circle',source:'skycast-selected',paint:{'circle-radius':30,'circle-radius-transition':{duration:250},'circle-color':'#2563eb','circle-opacity':.23,'circle-stroke-width':3,'circle-stroke-color':'#2563eb'}});
  map.addLayer({id:'skycast-selected-dot',type:'circle',source:'skycast-selected',paint:{'circle-radius':10,'circle-color':'#2563eb','circle-stroke-width':3,'circle-stroke-color':'#fff'}});
- ready=true;setupNight();clearTimeout(watchdog);status(()=>'');drawNetwork();if(pending)showSelection(pending);map.on('resize',()=>{if(map.getZoom()<2)camera(null,true);});
- const density=()=>map.setFilter('skycast-temperatures',map.getZoom()<2?['==',['get','rank'],0]:null);map.on('zoomend',density);density();
+ map.setLayoutProperty('skycast-temperatures','visibility',temperatures.getAttribute('aria-pressed')==='true'?'visible':'none');
+ ready=true;setupNight();
+ drawNetwork();
+ if(focus)showSelection(focus,firstStyle);
+ const density=()=>{if(map.getLayer('skycast-temperatures'))map.setFilter('skycast-temperatures',map.getZoom()<2?['==',['get','rank'],0]:null);};
+ density();
+ // Satellite initialization cannot gate the base weather renderer.
+ if(!firstStyle)return;
+ mapAsset('script','clouds.js').then(()=>SkycastClouds.attach(map)).catch(()=>{
+  const button=$('#cloud-toggle');button.disabled=true;button.setAttribute('aria-pressed','false');
+ });
+ map.on('resize',()=>{if(map.getZoom()<2)camera(null,true);});
+ map.on('zoomend',density);
  map.on('click',e=>{if(!e.lngLat||!valid(e.lngLat.lat)||Math.abs(e.lngLat.lat)>90)return;const hit=map.queryRenderedFeatures(e.point,{layers:['skycast-temperatures']})[0];if(hit){const l=anchorForId(hit.properties.id);if(l)preview(l);}else{const longitude=((e.lngLat.lng+180)%360+360)%360-180;const l={latitude:e.lngLat.lat,longitude};preview({...l,name:'สถานที่ที่เลือก',context:coordinates(l)});}});
  map.on('mouseenter','skycast-temperatures',()=>map.getCanvas().style.cursor='pointer');map.on('mouseleave','skycast-temperatures',()=>map.getCanvas().style.cursor='');
  });
