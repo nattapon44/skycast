@@ -125,7 +125,7 @@ const SkycastClouds = (() => {
     // Use the full row until the fixed launcher actually crosses it during scrolling.
     // Measure the row's border box, which stays full width as its inner padding changes.
     function updateLayout() {
-      if (panel.hidden || !belowMap.matches || !launcher) return;
+      if (panel.hidden || !launcher) return;
       const fab = launcher.getBoundingClientRect();
       const insets = rows.map(row => {
         const r = row.getBoundingClientRect();
@@ -177,24 +177,30 @@ const SkycastClouds = (() => {
       toggle.setAttribute('aria-pressed', String(!!s));
       panel.hidden = !s;
       play.disabled = !inside || s.frames.length < 2 || motion.matches || Date.now() < cooldown;
-      play.textContent = I18n.t(s?.playing ? 'หยุดภาพ' : 'เล่นภาพ');
-      play.dataset.playing = String(!!s?.playing);
+      const action = I18n.t(s?.playing ? 'หยุดภาพ' : 'เล่นภาพ');
+      if (play.textContent !== action) play.textContent = action;
+      if (play.dataset.playing !== String(!!s?.playing)) play.dataset.playing = String(!!s?.playing);
       slider.disabled = !inside || !s?.frames.length;
       const entry = s?.frames[Number(slider.value)];
       slider.setAttribute('aria-valuetext', entry ? caption(entry.time) : '—');
       const time = ui('time');
       time.title = current != null && inside ? caption(current) : '';
-      time.textContent = time.title && belowMap.matches
+      const display = time.title && belowMap.matches
         ? shortDate.format(current) + ' · ' + clock.format(current) + ' ICT' : time.title || '—';
-      if (current != null && inside) time.dateTime = iso(current); else time.removeAttribute('datetime');
-      ui('status').textContent = I18n.t(s && !inside ? 'อยู่นอกขอบเขตภาพดาวเทียม' : status);
+      if (time.textContent !== display) time.textContent = display;
+      if (current != null && inside) {
+        if (time.dateTime !== iso(current)) time.dateTime = iso(current);
+      } else time.removeAttribute('datetime');
+      const message = I18n.t(s && !inside ? 'อยู่นอกขอบเขตภาพดาวเทียม' : status);
+      if (ui('status').textContent !== message) ui('status').textContent = message;
       const missing = inside && entry && (status === 'ไม่มีภาพในช่วงนี้' || status === 'รอผู้ให้บริการก่อนลองใหม่');
       const requested = ui('requested');
       requested.textContent = missing ? I18n.t('ภาพที่ขอไม่พร้อมใช้งาน') + ' · ' + caption(entry.time) : '';
       if (missing) requested.dateTime = iso(entry.time); else requested.removeAttribute('datetime');
       for (const [name, frame] of [['start',s?.frames[0]], ['end',s?.frames.at(-1)]]) {
         const label = ui(name);
-        label.textContent = frame ? clock.format(frame.time) : '—';
+        const text = frame ? clock.format(frame.time) : '—';
+        if (label.textContent !== text) label.textContent = text;
         label.title = frame ? caption(frame.time) : '';
         if (frame) label.dateTime = iso(frame.time); else label.removeAttribute('datetime');
       }
@@ -204,7 +210,10 @@ const SkycastClouds = (() => {
     }
     function stop() {
       clearTimeout(timer);
-      if (session) session.playing = false;
+      if (session) {
+        clearTimeout(session.prefetch);
+        session.playing = false;
+      }
       paint();
     }
     function cancelRender() {
@@ -243,13 +252,14 @@ const SkycastClouds = (() => {
         map.setTransformConstrain((center, zoom) => ({center, zoom}));
       }
       map.easeTo({center:[0,0], zoom:Math.log2(canvas.clientWidth / 512), bearing:0, pitch:0,
-        offset:[0, portraitOverview && !belowMap.matches ? -panel.offsetHeight / 2 : 0], duration:0});
+        offset:[0,0], duration:0});
     }
     function disable() {
       const old = session;
       session = null;
       restoreCameraLimits();
       clearTimeout(timer);
+      clearTimeout(old?.prefetch);
       old?.request?.abort();
       removeImage();
       old?.images.forEach(image => image.close());
@@ -266,13 +276,12 @@ const SkycastClouds = (() => {
       const frame = s.frames[index];
       if (!map.getSource(id)) {
         map.addSource(id, {type:'image', coordinates:corners});
-        const before = map.getStyle().layers.find(l => l.type === 'symbol')?.id;
+        const before = map.getLayer('skycast-wind') ? 'skycast-wind' : map.getStyle().layers.find(l => l.type === 'symbol')?.id;
         map.addLayer({id, type:'raster', source:id, paint:{
           'raster-opacity': Number(ui('opacity').value) / 100, 'raster-fade-duration':0
         }}, before);
       }
       cancelRender();
-      status = 'กำลังโหลดภาพดาวเทียม…'; paint();
       map.getSource(id).updateImage({image:s.images.get(frame.time)});
       renderListener = () => {
         if (session !== s || !eligible() || !map.getSource(id) || !map.isSourceLoaded(id)) return;
@@ -280,7 +289,7 @@ const SkycastClouds = (() => {
         s.shown = frame.time;
         status = '';
         paint();
-        if (s.playing) timer = setTimeout(() => select((index + 1) % s.frames.length, true), 1000);
+        if (s.playing) schedule(s, index);
       };
       map.on('render', renderListener);
       renderTimeout = setTimeout(() => {
@@ -290,15 +299,35 @@ const SkycastClouds = (() => {
       map.triggerRepaint();
     }
 
-    // One request (including decode) at a time. Scrubbing only changes the desired index.
-    async function load(s) {
+    // Prepare just the next observation during the current frame's dwell time.
+    // Rendering and the timestamp still advance only at the playback deadline.
+    function schedule(s, index) {
+      const next = (index + 1) % s.frames.length;
+      const frame = s.frames[next];
+      if (frame.available && !s.images.has(frame.time) && !s.failed.has(frame.time)) {
+        s.prefetch = setTimeout(() => {
+          if (s.playing && s.target === index) load(s, next);
+        }, 100);
+      }
+      timer = setTimeout(() => {
+        if (session === s && s.playing && eligible()) select(next, true);
+      }, 1000);
+    }
+
+    // Foreground selection and lookahead share one request and the same six slots.
+    async function load(s, ahead) {
       if (s !== session || !eligible() || s.request || renderListener) return;
       if (Date.now() < cooldown) { status = 'รอผู้ให้บริการก่อนลองใหม่'; stop(); return; }
-      const entry = s.frames[s.target];
+      const entry = s.frames[ahead ?? s.target];
       if (entry && (!entry.available || s.failed.has(entry.time))) {
         status = 'ไม่มีภาพในช่วงนี้'; stop(); return;
       }
       if (entry && s.images.has(entry.time)) {
+        if (entry.time === s.shown && map.getSource(id)) {
+          status = ''; paint();
+          if (s.playing) schedule(s, s.target);
+          return;
+        }
         try { present(s, s.target); }
         catch { s.failed.add(entry.time); restoreShown(s); status = 'ไม่มีภาพในช่วงนี้'; stop(); }
         return;
@@ -318,7 +347,9 @@ const SkycastClouds = (() => {
           slider.max = String(s.target);
           slider.value = String(s.target);
         } else {
-          status = 'กำลังโหลดภาพดาวเทียม…'; paint();
+          if (ahead == null && (!s.playing || s.shown == null)) {
+            status = 'กำลังโหลดภาพดาวเทียม…'; paint();
+          }
           const data = await bytes(imageUrl(entry.time), imageLimit, ['image/png'], ctrl.signal);
           // nowCOAST can substitute the nearest hour. Discard a response if its
           // requested hour rolled out of the catalog while the session was open.
@@ -332,20 +363,26 @@ const SkycastClouds = (() => {
         if (error.message === 'rate') cooldown = Math.max(cooldown, error.until);
         if (s !== session) return;
         if (!entry || entry === s.frames[s.target] || error.message === 'rate') {
+          if (error.message === 'rate' && ahead != null && s.playing && s.target !== ahead) {
+            s.target = ahead;
+            slider.value = String(ahead);
+          }
           status = error.message === 'rate' ? 'รอผู้ให้บริการก่อนลองใหม่' : 'ไม่มีภาพในช่วงนี้';
           stop(); return;
         }
       } finally {
         clearTimeout(deadline); ctrl.abort(); s.request = null;
       }
-      if (eligible() && s === session) load(s);
+      if (eligible() && s === session && s.frames[s.target]?.time !== s.shown) load(s);
     }
     function select(index, playing = false) {
       const s = session;
       if (!s?.frames[index]) return;
-      stop();
+      clearTimeout(timer);
+      clearTimeout(s.prefetch);
       s.playing = playing;
       s.target = index;
+      status = '';
       slider.value = String(index);
       // Drop an unconfirmed upload before starting a different selection.
       if (renderListener) restoreShown(s);
@@ -356,8 +393,10 @@ const SkycastClouds = (() => {
       stop();
       if (renderListener) restoreShown(session);
       if (session.shown != null) {
+        status = '';
         session.target = session.frames.findIndex(f => f.time === session.shown);
         slider.value = String(session.target);
+        paint();
       }
     }
     function moveStart() {
@@ -376,9 +415,7 @@ const SkycastClouds = (() => {
     const on = (target, event, fn) => target.addEventListener(event, fn, {signal:listeners.signal});
     function fitThailand() {
       restoreCameraLimits();
-      const padding = belowMap.matches
-        ? {top:20, left:16, right:16, bottom:24}
-        : {top:28, left:panel.offsetWidth + 28, right:56, bottom:32};
+      const padding = {top:20, left:16, right:16, bottom:24};
       map.fitBounds([[94,3],[108,23]], {padding, duration:motion.matches ? 0 : 550});
     }
     toggle.disabled = false;

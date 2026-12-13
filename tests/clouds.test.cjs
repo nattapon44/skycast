@@ -137,6 +137,65 @@ test('chronological playback reuses six images including initial frame, pauses o
   await click('toggle');assert.equal(await page.evaluate(()=>qa.closed),6);
 });
 
+test('playback decodes one frame ahead without advancing the image, timestamp or playback bar',async t=>{
+  const {page,frames,click,shown,choose}=await setup(t);
+  await page.evaluate(()=>{
+    const decode=window.createImageBitmap,timeout=window.setTimeout;
+    qa.decoded=0;
+    window.createImageBitmap=async(...args)=>{
+      const bitmap=await decode(...args);qa.decoded++;return bitmap;
+    };
+    // Hold only the playback deadline. Fetch, validation and browser decode still run.
+    window.setTimeout=(fn,ms,...args)=>{
+      if(ms===1000){qa.next=fn;return 0;}
+      return timeout(fn,ms,...args);
+    };
+  });
+  await click('toggle');await shown(at);
+  await click('play');await shown(hoursAgo(5));
+  await page.waitForFunction(()=>qa.uploads===2);
+  await page.waitForFunction(()=>document.querySelector('#cloud-time').dateTime!=='' && qa.decoded>=3,null,{polling:20});
+  assert.deepEqual(frames,[at,hoursAgo(5),hoursAgo(4)]);
+  assert.equal(await page.locator('#cloud-time').getAttribute('datetime'),hoursAgo(5));
+  assert.equal(await page.locator('#cloud-timeline').inputValue(),'0');
+  assert.equal(await page.locator('#cloud-status').textContent(),'');
+  await page.evaluate(()=>qa.next());
+  await shown(hoursAgo(4));
+  await click('play');
+  const uploads=await page.evaluate(()=>qa.uploads);
+  await choose(1);
+  assert.equal(await page.evaluate(()=>qa.uploads),uploads);
+  await click('toggle');
+  assert.equal(await page.evaluate(()=>qa.closed===qa.decoded),true);
+});
+
+test('an interrupted lookahead keeps the displayed frame and never retries a failed slot',async t=>{
+  const {page,frames,click,shown,failed,choose}=await setup(t,{reply:async(u,p,n)=>n===3?{status:503,body:''}:undefined});
+  await click('toggle');await shown(at);await click('play');await shown(hoursAgo(5));
+  await failed();
+  assert.equal(await page.locator('#cloud-time').getAttribute('datetime'),hoursAgo(5));
+  assert.equal(await page.locator('#cloud-requested').getAttribute('datetime'),hoursAgo(4));
+  assert.equal(await page.locator('#cloud-play').getAttribute('data-playing'),'false');
+  await choose(1);await failed();assert.equal(frames.length,3);
+  await choose(2);await shown(hoursAgo(3));assert.equal(frames.length,4);
+  await click('toggle');assert.equal(await page.evaluate(()=>qa.closed),3);
+});
+
+test('disabling during lookahead cancels the playback deadline and frees every completed frame',async t=>{
+  let started,release;
+  const startedRequest=new Promise(resolve=>{started=resolve;});
+  const {page,frames,click,shown}=await setup(t,{reply:async(u,p,n)=>{
+    if(n===3){started();await new Promise(resolve=>{release=resolve;});}
+  }});
+  await click('toggle');await shown(at);await click('play');await shown(hoursAgo(5));
+  await startedRequest;
+  try{await click('toggle');}finally{release();}
+  await page.waitForTimeout(1150);
+  assert.equal(frames.length,3);
+  assert.deepEqual(await page.evaluate(()=>[qa.closed,qa.renderListeners(),qa.uploads]),[2,0,2]);
+  assert.equal(await page.locator('#cloud-time').getAttribute('datetime'),null);
+});
+
 test('actual observation gaps and reduced motion allow manual selection',async t=>{
   const {page,frames,click,shown,choose,failed}=await setup(t,{reduced:true,xml:domain([5,4,3,2,0].map(hoursAgo))});
   await click('toggle');await shown(at);

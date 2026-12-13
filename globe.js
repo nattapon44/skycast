@@ -122,7 +122,7 @@
  $('#saved-places').onclick=e=>{const b=e.target.closest('button');if(!b)return;if(b.hasAttribute('data-remove'))toggleSaved(saved[Number(b.dataset.remove)]);else if(b.hasAttribute('data-saved'))load(saved[Number(b.dataset.saved)]);};
  $('#earth-highlights').onclick=e=>{const b=e.target.closest('[data-highlight]');if(b){const l=anchorForId(b.dataset.highlight);if(l){preview(l);$('#globe').scrollIntoView({behavior:reduced()?'instant':'smooth',block:'center'});}}};
  function updateNight(){if(!ready||document.hidden)return;try{map.getSource('skycast-night')?.setData(SkycastSolar.night());}catch{message('#night-status',()=>I18n.t('แสดงกลางวัน–กลางคืนไม่ได้ในขณะนี้'));}}
- function setupNight(){try{map.addSource('skycast-night',{type:'geojson',data:SkycastSolar.night()});const before=map.getStyle().layers.find(l=>l.type==='symbol')?.id;map.addLayer({id:'skycast-night',type:'fill',source:'skycast-night',layout:{visibility:nightOn?'visible':'none'},paint:{'fill-color':'#0b1f3a','fill-opacity':.28,'fill-antialias':false}},before);clearInterval(nightTimer);nightTimer=setInterval(updateNight,60000);}catch{message('#night-status',()=>I18n.t('แสดงกลางวัน–กลางคืนไม่ได้ในขณะนี้'));}}
+ function setupNight(){try{if(!map.getSource('skycast-night'))map.addSource('skycast-night',{type:'geojson',data:SkycastSolar.night()});const before=map.getStyle().layers.find(l=>l.type==='symbol')?.id;if(!map.getLayer('skycast-night'))map.addLayer({id:'skycast-night',type:'fill',source:'skycast-night',layout:{visibility:nightOn?'visible':'none'},paint:{'fill-color':'#0b1f3a','fill-opacity':.28,'fill-antialias':false}},before);clearInterval(nightTimer);nightTimer=setInterval(updateNight,60000);}catch{message('#night-status',()=>I18n.t('แสดงกลางวัน–กลางคืนไม่ได้ในขณะนี้'));}}
  $('#night-toggle').onclick=()=>{nightOn=!nightOn;$('#night-toggle').setAttribute('aria-pressed',String(nightOn));if(map?.getLayer('skycast-night'))map.setLayoutProperty('skycast-night','visibility',nightOn?'visible':'none');};
  const temperatures = $('#temperature-toggle');
  temperatures.onclick=()=>{
@@ -215,11 +215,11 @@
  // Keep OpenFreeMap geography and attribution, with only the sea recolored.
  if(map.getLayer('water'))map.setPaintProperty('water','fill-color','#b6d9ec');
  const colors=[['cold','#d2e6ff','#4779ae'],['cool','#d3f0f4','#488891'],['mild','#edf3f5','#7b929d'],['warm','#fce4b9','#ae7730'],['hot','#f8c9b7','#b56343']];
- for(const [name,fill,border] of colors){const canvas=document.createElement('canvas');canvas.width=96;canvas.height=56;const ctx=canvas.getContext('2d');ctx.fillStyle=fill;ctx.strokeStyle=border;ctx.lineWidth=2;ctx.beginPath();ctx.roundRect(1,1,94,54,26);ctx.fill();ctx.stroke();map.addImage('skycast-'+name,ctx.getImageData(0,0,96,56),{pixelRatio:2});}
- map.addSource('skycast-global',{type:'geojson',data:collection([])});map.addSource('skycast-selected',{type:'geojson',data:collection([])});
- map.addLayer({id:'skycast-temperatures',type:'symbol',source:'skycast-global',filter:['==',['get','rank'],0],layout:{'icon-image':['step',['get','temperature'],'skycast-cold',5,'skycast-cool',18,'skycast-mild',26,'skycast-warm',33,'skycast-hot'],'text-field':['get','label'],'text-font':['Noto Sans Regular'],'text-size':14,'text-padding':8,'icon-allow-overlap':false,'text-allow-overlap':false,'icon-text-fit':'both','icon-text-fit-padding':[4,7,4,7]},paint:{'text-color':['step',['get','temperature'],'#144879',15,'#0b1f3a',30,'#8a3c14']}});
- map.addLayer({id:'skycast-selected-ring',type:'circle',source:'skycast-selected',paint:{'circle-radius':30,'circle-radius-transition':{duration:250},'circle-color':'#2563eb','circle-opacity':.23,'circle-stroke-width':3,'circle-stroke-color':'#2563eb'}});
- map.addLayer({id:'skycast-selected-dot',type:'circle',source:'skycast-selected',paint:{'circle-radius':10,'circle-color':'#2563eb','circle-stroke-width':3,'circle-stroke-color':'#fff'}});
+ for(const [name,fill,border] of colors){if(map.hasImage('skycast-'+name))continue;const canvas=document.createElement('canvas');canvas.width=96;canvas.height=56;const ctx=canvas.getContext('2d');ctx.fillStyle=fill;ctx.strokeStyle=border;ctx.lineWidth=2;ctx.beginPath();ctx.roundRect(1,1,94,54,26);ctx.fill();ctx.stroke();map.addImage('skycast-'+name,ctx.getImageData(0,0,96,56),{pixelRatio:2});}
+ if(!map.getSource('skycast-global'))map.addSource('skycast-global',{type:'geojson',data:collection([])});if(!map.getSource('skycast-selected'))map.addSource('skycast-selected',{type:'geojson',data:collection([])});
+ if(!map.getLayer('skycast-temperatures'))map.addLayer({id:'skycast-temperatures',type:'symbol',source:'skycast-global',filter:['==',['get','rank'],0],layout:{'icon-image':['step',['get','temperature'],'skycast-cold',5,'skycast-cool',18,'skycast-mild',26,'skycast-warm',33,'skycast-hot'],'text-field':['get','label'],'text-font':['Noto Sans Regular'],'text-size':14,'text-padding':8,'icon-allow-overlap':false,'text-allow-overlap':false,'icon-text-fit':'both','icon-text-fit-padding':[4,7,4,7]},paint:{'text-color':['step',['get','temperature'],'#144879',15,'#0b1f3a',30,'#8a3c14']}});
+ if(!map.getLayer('skycast-selected-ring'))map.addLayer({id:'skycast-selected-ring',type:'circle',source:'skycast-selected',paint:{'circle-radius':30,'circle-radius-transition':{duration:250},'circle-color':'#2563eb','circle-opacity':.23,'circle-stroke-width':3,'circle-stroke-color':'#2563eb'}});
+ if(!map.getLayer('skycast-selected-dot'))map.addLayer({id:'skycast-selected-dot',type:'circle',source:'skycast-selected',paint:{'circle-radius':10,'circle-color':'#2563eb','circle-stroke-width':3,'circle-stroke-color':'#fff'}});
  map.setLayoutProperty('skycast-temperatures','visibility',temperatures.getAttribute('aria-pressed')==='true'?'visible':'none');
  ready=true;setupNight();
  drawNetwork();
@@ -228,6 +228,18 @@
  density();
  // Satellite initialization cannot gate the base weather renderer.
  if(!firstStyle)return;
+ const windButton=$('#wind-toggle');
+ windButton.disabled=false;
+ windButton.onclick=async()=>{
+  windButton.disabled=true;
+  try{
+   await Promise.all(['wind-data.js','wind-layer.js','wind.js'].map(url=>mapAsset('script',url)));
+   const toggleWind=SkycastWind.attach(map);
+   windButton.onclick=toggleWind;windButton.disabled=false;toggleWind();
+  }catch{
+   $('#wind-panel').hidden=false;$('#wind-status').textContent=I18n.t('แสดงลมไม่ได้');
+  }
+ };
  mapAsset('script','clouds.js').then(()=>SkycastClouds.attach(map)).catch(()=>{
   const button=$('#cloud-toggle');button.disabled=true;button.setAttribute('aria-pressed','false');
  });

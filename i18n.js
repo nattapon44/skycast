@@ -4,6 +4,19 @@
 const I18n = (() => {
  const STORAGE='skycast:language:v1';
  const en={
+  "ลมพยากรณ์ที่ 10 ม.":"Forecast wind at 10 m",
+  "รายละเอียดลมพยากรณ์":"Wind forecast details",
+  "เล่นภาพลม":"Play wind animation",
+  "หยุดภาพลม":"Pause wind animation",
+  "ลมพยากรณ์":"Wind",
+  "รอบโมเดล":"Model run",
+  "เวลาพยากรณ์":"Valid time",
+  "ความเร็วลม":"Wind speed",
+  "ภาพเคลื่อนไหวเร่งเวลา 12,000 เท่า":"Motion shown at 12,000× real time",
+  "กำลังโหลดลมพยากรณ์…":"Loading forecast wind…",
+  "ข้อมูลลมไม่พร้อมใช้งาน":"Wind data unavailable",
+  "แสดงลมไม่ได้":"Wind layer unavailable",
+  "แสดงข้อมูลลมรอบก่อน":"Showing an older wind forecast",
   "ชั้นข้อมูลแผนที่": "Map layers",
   "เมฆดาวเทียม": "Clouds",
   "ภาพเมฆดาวเทียม": "Satellite Clouds",

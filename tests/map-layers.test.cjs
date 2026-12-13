@@ -1,12 +1,14 @@
 const {test, before, after} = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
+const fs = require('node:fs');
 const {chromium} = require('playwright');
 
 const origin = 'http://127.0.0.1:8801';
 const root = path.join(__dirname, '..');
 const styleUrl = 'https://tiles.openfreemap.org/styles/liberty';
 const files = new Set(['index.html','style.css','app.js','i18n.js','globe.js','solar.js','clouds.js','ask-sky.js','vendor/maplibre-6.8.0/maplibre-gl.css','vendor/maplibre-6.8.0/maplibre-gl.js']);
+for(const file of ['wind-data.js','wind-layer.js','wind.js'])files.add(file);
 const style = {
   version:8,
   sources:{places:{type:'geojson',data:{type:'FeatureCollection',features:[
@@ -32,10 +34,20 @@ async function openMap(t, options={}) {
     const ctx=c.getContext('2d');ctx.fillStyle='#696969';ctx.fillRect(0,0,c.width,c.height);
     return c.toDataURL().split(',')[1];
   }),'base64');
-  await page.clock.setFixedTime(new Date('2024-04-11T17:00:00Z'));
+  await page.clock.setFixedTime(new Date(options.wind?'2026-12-12T18:10:00Z':'2024-04-11T17:00:00Z'));
   let batch=0;
-  await page.route('**/*',async route=>{
+  await page.context().route('**/*',async route=>{
     const url=new URL(route.request().url());
+    if(options.wind && url.hostname==='noaa-gfs-bdp-pds.s3.amazonaws.com'){
+      options.requests=(options.requests||0)+1;
+      const data=fs.readFileSync(path.join(__dirname,'fixtures/gfs-20261212-12z-f006-10m.grib2'));
+      const headers={'Access-Control-Allow-Origin':'*'};
+      if(url.pathname.endsWith('.idx')){
+        const idx=['UGRD','VGRD','TMP'].map((p,i)=>(i+1)+':'+[0,data.readUInt32BE(12),data.length][i]+':d=2026121212:'+p+':10 m above ground:6 hour fcst:').join('\n');
+        return route.fulfill({headers,contentType:'text/plain',body:idx});
+      }
+      return route.fulfill({status:206,headers,contentType:'application/octet-stream',body:data});
+    }
     if(url.origin===origin){
       const name=url.pathname.slice(1)||'index.html';
       if(name==='clouds.js' && options.noClouds)return route.abort();
@@ -105,15 +117,25 @@ test('successful temperature batches render on a cold start and refresh restores
   assert.match(await page.locator('#global-status').innerText(),/บันทึกไว้/);
 });
 
-test('the three independent controls change WebGL pixels in every combination',async t=>{
-  const {page}=await openMap(t);
+async function verifyRenderedLayers(t,wind){
+  const options={wind};
+  const {page}=await openMap(t,options);
+  assert.equal(options.requests||0,0);
   const frames=new Map();
-  for(const key of ['000','100','110','010','011','001','101','111']){
-    for(const [i,id] of ['temperature','night','cloud'].entries()){
+  const triples=['000','100','110','010','011','001','101','111'];
+  const keys=wind?triples.flatMap(k=>[k+'0',k+'1']):triples;
+  const controls=['temperature','night','cloud',...(wind?['wind']:[])];
+  for(const key of keys){
+    for(const [i,id] of controls.entries()){
       const button=page.locator('#'+id+'-toggle'),on=key[i]==='1';
       if((await button.getAttribute('aria-pressed')==='true')!==on)await button.click();
     }
     if(key[2]==='1')await page.waitForFunction(()=>document.querySelector('#cloud-time').hasAttribute('datetime'));
+    if(key[3]==='1'){
+      await page.locator('.map-viewport').scrollIntoViewIfNeeded();
+      await page.waitForFunction(()=>document.querySelector('#wind-valid').hasAttribute('datetime'));
+      assert.equal(await page.locator('#wind-play').getAttribute('aria-pressed'),'false');
+    }
     await page.evaluate(()=>testMap.jumpTo({center:[0,0],zoom:1.25}));
     await page.waitForFunction(()=>testMap.loaded()&&!testMap.isMoving());
     const result=await page.evaluate(()=>new Promise(resolve=>{
@@ -130,7 +152,7 @@ test('the three independent controls change WebGL pixels in every combination',a
     frames.set(key,Buffer.from(result.pixels));
   }
   for(const [key,frame] of frames){
-    for(let i=0;i<3;i++){
+    for(let i=0;i<controls.length;i++){
       if(key[i]==='1')continue;
       const other=frames.get(key.slice(0,i)+'1'+key.slice(i+1));
       let changed=0;
@@ -138,6 +160,126 @@ test('the three independent controls change WebGL pixels in every combination',a
       assert(changed>20,'no rendered difference for '+key+' / layer '+i);
     }
   }
+  if(wind)assert.equal(options.requests,2,'one cached NOAA snapshot across 16 states');
+}
+test('the three independent controls change WebGL pixels in every combination',t=>verifyRenderedLayers(t,false));
+test('real NOAA particles change WebGL pixels in each of the 16 layer combinations',t=>verifyRenderedLayers(t,true));
+
+function measureWindStrokes() {
+  const canvas=document.createElement('canvas');
+  canvas.style.cssText='width:96px;height:20px';
+  canvas.width=96*devicePixelRatio;canvas.height=20*devicePixelRatio;
+  document.body.append(canvas);
+  const gl=canvas.getContext('webgl2',{antialias:false});
+  gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+  gl.clearColor(.5,.5,.5,1);
+  const scale=gl.drawingBufferWidth/canvas.clientWidth;
+  const bounds={getWest:()=>-180,getEast:()=>180,getNorth:()=>60,getSouth:()=>-60};
+  const map={getBounds:()=>bounds,getCanvas:()=>canvas,getZoom:()=>2,on(){},off(){}};
+  const u=new Float32Array(360*181),field={u,v:new Float32Array(u.length)};
+  const layer=SkycastWindLayer.create(field,()=>false,()=>true,()=>{throw Error('wind shader');});
+  const previous=Math.random,rows=[];
+  layer.onAdd(map,gl);
+  try {
+    for(const [speed,span] of [[2,113],[5,113],[10,197],[16,152]]){
+      u.fill(speed);
+      // A single horizontal trail projected to 60 CSS pixels on neutral gray.
+      const sx=2*60/96*(2*Math.PI*6371008.8)/(speed*7*12000);
+      let width=0,mid=0,halo=0,peak=0,color=[];
+      const samples=12;
+      for(let phase=0;phase<samples;phase++){
+        let n=0;
+        Math.random=()=>n++<3 ? .5 : .8;
+        layer.reset();gl.clear(gl.COLOR_BUFFER_BIT);
+        const ty=2*(phase+.5)/samples/canvas.height;
+        const mainMatrix=new Float32Array([sx,0,0,0,0,1,0,0,0,0,1,0,2*80/96-1-sx/2,ty-.5,0,1]);
+        layer.render(gl,{defaultProjectionData:{mainMatrix}});
+        const bytes=new Uint8Array(canvas.height*4);
+        for(const x of [76,50]){
+          gl.readPixels(x*scale,0,1,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,bytes);
+          for(let i=0;i<bytes.length;i+=4){
+            const hi=Math.max(bytes[i],bytes[i+1],bytes[i+2]),lo=Math.min(bytes[i],bytes[i+1],bytes[i+2]);
+            if(x===76){
+              if(hi-lo>=span*.5)width++;
+              if(lo>=145)halo++;
+              if(hi-lo>peak){peak=hi-lo;color=Array.from(bytes.slice(i,i+3));}
+            }
+            else mid+=(hi-lo)/span;
+          }
+        }
+      }
+      rows.push({speed,color,width:width/(samples*scale),mid:mid/(samples*scale),halo:halo/(samples*scale)});
+    }
+    return {scale,range:[...gl.getParameter(gl.ALIASED_LINE_WIDTH_RANGE)],rows,error:gl.getError()};
+  }finally{Math.random=previous;layer.onRemove(map,gl);canvas.remove();}
+}
+
+test('WebGL wind cores, four colors and halo stay visible at each touch-screen DPR',async()=>{
+  const palette=[[40,62,153],[0,113,113],[205,88,8],[170,18,75]];
+  for(const dpr of [1,2,3]){
+    const page=await browser.newPage({hasTouch:true,isMobile:true,deviceScaleFactor:dpr});
+    try{
+      await page.addScriptTag({path:path.join(root,'wind-layer.js')});
+      const result=await page.evaluate(measureWindStrokes);
+      assert.equal(result.error,0);
+      assert.equal(result.scale,dpr);
+      for(const [i,row] of result.rows.entries()){
+        const label=JSON.stringify({dpr,...row});
+        assert(row.width>=1.5&&row.width<=1.8,label);
+        assert(row.mid>1&&row.mid<row.width,label);
+        assert(row.halo>.5&&row.halo<2,label);
+        assert.equal(row.color.length,3);
+        assert(row.color.every((c,j)=>Math.abs(c-palette[i][j])<12),label);
+      }
+    }finally{await page.close();}
+  }
+});
+
+test('wind restores GPU drawing after style replacement and context loss, then releases the layer',async t=>{
+  const options={wind:true};
+  const {page,errors}=await openMap(t,options);
+  await page.evaluate(()=>{
+    const add=testMap.addLayer;
+    window.windEvents=[];
+    for(const type of ['remove','style.load','webglcontextlost','webglcontextrestored','error']){
+      testMap.on(type,e=>windEvents.push([type,e.error?.message]));
+    }
+    window.windDraws=0;
+    testMap.addLayer=function(layer,...args){
+      if(layer.id==='skycast-wind'){
+        const render=layer.render;
+        layer.render=function(gl,...params){
+          const draw=gl.drawArraysInstanced;
+          gl.drawArraysInstanced=function(mode,first,count,instances){
+            if(mode===gl.TRIANGLE_STRIP&&count===4&&instances>0)window.windDraws++;
+            return draw.call(gl,mode,first,count,instances);
+          };
+          try{return render.call(this,gl,...params);}finally{gl.drawArraysInstanced=draw;}
+        };
+      }
+      return add.call(this,layer,...args);
+    };
+  });
+  await page.locator('#wind-toggle').click();await page.locator('.map-viewport').scrollIntoViewIfNeeded();
+  await page.waitForFunction(()=>windDraws>0);
+  await page.evaluate(url=>{windDraws=0;testMap.setStyle(url,{diff:false});},styleUrl);
+  await page.waitForFunction(()=>windDraws>0&&testMap.loaded());
+  await page.evaluate(()=>new Promise(resolve=>{
+    const canvas=testMap.getCanvas(),ext=canvas.getContext('webgl2').getExtension('WEBGL_lose_context');
+    canvas.addEventListener('webglcontextlost',()=>setTimeout(()=>ext.restoreContext(),150),{once:true});
+    canvas.addEventListener('webglcontextrestored',()=>{windDraws=0;resolve();},{once:true});
+    ext.loseContext();
+  }));
+  try{await page.waitForFunction(()=>windDraws>0&&testMap.loaded(),null,{timeout:8000});}
+  catch(err){throw Error(err.message+' '+JSON.stringify({errors,state:await page.evaluate(()=>({
+    drawn:windDraws,loaded:testMap.loaded(),events:windEvents,layers:testMap.getStyle()?.layers.map(l=>l.id),
+    wind:!!testMap.getLayer('skycast-wind'),status:document.querySelector('#wind-status').textContent
+  }))}));}
+  assert((await markerCounts(page)).rendered>0);
+  assert.equal(options.requests,2);
+  await page.locator('#wind-toggle').click();
+  assert.equal(await page.evaluate(()=>!!testMap.getLayer('skycast-wind')),false);
+  assert.deepEqual(errors,[]);
 });
 
 test('all 78 anchors render when individually in view at city zoom',async t=>{
@@ -307,17 +449,145 @@ test('mobile satellite bar keeps observations and controls below the canvas in b
   assert.deepEqual(errors,[]);
 });
 
-test('desktop panel floats and folds; switching to a narrow viewport restores the timeline',async t=>{
+test('desktop panel sits below the map and folds; switching to a narrow viewport restores the timeline',async t=>{
   const {page}=await openMap(t);await page.locator('#cloud-toggle').click();
   await page.waitForFunction(()=>document.querySelector('#cloud-time').hasAttribute('datetime'));
   const time=await page.locator('#cloud-time').getAttribute('datetime');
-  assert.equal(await page.locator('#cloud-panel').evaluate(p=>getComputedStyle(p).position),'absolute');
+  assert(await page.locator('#cloud-panel').evaluate(panel=>
+    getComputedStyle(panel).position==='static' &&
+    panel.getBoundingClientRect().top>=document.querySelector('#globe').getBoundingClientRect().bottom-1));
   await page.locator('#cloud-fold').click();assert(await page.locator('#cloud-timeline').isHidden());
   await page.setViewportSize({width:390,height:844});await page.locator('#cloud-timeline').waitFor();
   assert.equal(await page.locator('#cloud-settings').getAttribute('aria-expanded'),'false');
   await page.setViewportSize({width:1440,height:900});
   await page.locator('.cloud-foot a').waitFor();assert(await page.locator('#cloud-fold').isVisible());
   assert.equal(await page.locator('#cloud-time').getAttribute('datetime'),time);
+});
+
+test('both playback panels share a desktop row and never shrink or cover the map',async t=>{
+  const {page,errors}=await openMap(t,{wind:true});
+  const original=await page.locator('#globe').evaluate(e=>e.clientHeight);
+  await page.locator('#cloud-toggle').click();
+  await page.waitForFunction(()=>document.querySelector('#cloud-time').dateTime);
+  const full=await page.locator('#cloud-panel').boundingBox();
+  await page.locator('#wind-toggle').click();
+  await page.waitForFunction(()=>document.querySelector('#wind-valid').dateTime);
+  for(const width of [1440,1920,1040,1024,768,1440]){
+    await page.setViewportSize({width,height:width===1920?1080:900});
+    for(const language of ['th','en']){
+      await page.locator('[data-language="'+language+'"]').click();
+      for(const expanded of [false,true]){
+        if(expanded){
+          await page.locator('#cloud-settings').click();
+          await page.locator('#wind-info').click();
+        }
+        await page.locator('.map-playback').evaluate(e=>e.scrollIntoView({block:'center',behavior:'instant'}));
+        const result=await page.evaluate(()=>{
+          const el=id=>document.getElementById(id),box=id=>el(id).getBoundingClientRect();
+          const map=box('globe'),cloud=box('cloud-panel'),wind=box('wind-panel');
+          const controls=['cloud-play','cloud-timeline','cloud-settings','wind-play','wind-info'];
+          if(!el('cloud-options').hidden)controls.push('cloud-opacity');
+          return {height:map.height,below:Math.min(cloud.top,wind.top)>=map.bottom-1,
+            compact:Math.max(cloud.height,wind.height),width:cloud.width,
+            side:Math.abs(wind.top-cloud.top)<1&&cloud.right<=wind.left+1,stack:cloud.bottom<=wind.top+1,
+            overflow:['cloud-panel','wind-panel'].some(id=>el(id).scrollWidth>el(id).clientWidth+1),
+            touch:controls.every(id=>{const r=box(id);return r.height>=44&&r.width>=44&&
+              el(id).contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));})};
+        });
+        const why=JSON.stringify({width,language,expanded,result});
+        assert(result.below&&result.touch&&!result.overflow,why);
+        assert.equal(result.height,original,why);
+        assert(width>=1040?result.side:result.stack,why);
+        if(width===1440)assert(result.width<full.width);
+        if(!expanded&&width>=1040)assert(result.compact<=116,why);
+      }
+      await page.locator('#wind-info').click();await page.locator('#cloud-settings').click();
+    }
+  }
+  assert.deepEqual(errors,[]);
+});
+
+for(const mobile of [true,false]){
+  test('single-line Ask SKY and combined wind/cloud controls on '+(mobile?'mobile':'desktop'),async t=>{
+    const options={mobile,wind:true};
+    const {page,errors}=await openMap(t,options);
+    await page.locator('#wind-toggle').click();
+    await page.locator('#cloud-toggle').click();
+    await page.waitForFunction(()=>['wind-valid','cloud-time'].every(id=>document.getElementById(id).dateTime));
+    const sizes=mobile?[[320,568],[375,667],[390,844],[430,932],[568,320],[667,375],[844,390],[932,430]]:[[1440,900],[1920,1080]];
+    for(const [width,height] of sizes){
+      await page.setViewportSize({width,height});
+      for(const language of ['th','en']){
+        await page.locator('[data-language="'+language+'"]').click();
+        await page.locator('#wind-info').click();
+        const data=await page.evaluate(async()=>{
+          const el=s=>document.querySelector(s),rect=s=>el(s).getBoundingClientRect();
+          const fab=el('#ask-launcher'),range=document.createRange();
+          range.selectNodeContents(fab);
+          const controls=['#wind-play','#wind-info','#wind-details a','.wind-scale','#global-refresh','#cloud-play','#cloud-timeline','#cloud-settings'];
+          const blocked=[],small=[];
+          for(const selector of controls){
+            const r=rect(selector),b=fab.getBoundingClientRect();
+            const previous=scrollY;
+            let done;
+            const scrolled=new Promise(resolve=>{done=resolve;window.addEventListener('scroll',done,{once:true});});
+            window.scrollBy({top:r.top+r.height/2-b.top-b.height/2,behavior:'instant'});
+            if(previous!==scrollY)await scrolled;else window.removeEventListener('scroll',done);
+            const c=rect(selector);
+            if(c.width<44||c.height<44)small.push(selector);
+            if(selector==='.wind-scale'&&el(selector).scrollWidth>c.width+1)blocked.push('legend overflow');
+            if(c.right>b.left&&c.left<b.right&&c.bottom>b.top&&c.top<b.bottom)blocked.push([selector,c.toJSON(),el(selector).closest('#cloud-body,.cloud-mobile-heading')?.style.cssText]);
+          }
+          el('#wind-panel').scrollIntoView({block:'center',behavior:'instant'});
+          const b=fab.getBoundingClientRect(),wind=rect('#wind-panel'),cloud=rect('#cloud-panel');
+          return {blocked,small,lines:range.getClientRects().length,label:fab.textContent,
+            padding:b.width-range.getBoundingClientRect().width,right:innerWidth-b.right,bottom:innerHeight-b.bottom,
+            overflow:document.documentElement.scrollWidth>innerWidth||['#wind-panel','.wind-bar','#cloud-panel'].some(s=>el(s).scrollWidth>el(s).clientWidth+1),
+            below:wind.top>=rect('#globe').bottom-1,stacked:wind.top>=cloud.bottom-1,
+            legend:Array.from(document.querySelectorAll('.wind-scale span'),s=>s.textContent),
+            colors:new Set(Array.from(document.querySelectorAll('.wind-scale span:not(:first-child)'),s=>getComputedStyle(s,'::before').backgroundColor)).size,
+            valid:el('#wind-valid').dateTime,run:el('#wind-run').dateTime,
+            times:['#wind-valid','#wind-run'].map(s=>el(s).innerText),title:el('.wind-title strong').innerText};
+        });
+        const details=JSON.stringify({width,height,language,data});
+        assert.equal(data.lines,1,details);assert.equal(data.label,'✦ Ask SKY');
+        assert(data.padding>=26&&data.below&&!data.overflow&&(!mobile||data.stacked),details);
+        assert.deepEqual(data.blocked,[],details);assert.deepEqual(data.small,[],details);
+        assert.equal(data.right,mobile?14:22);assert.equal(data.bottom,mobile?16:20);
+        assert.equal(data.colors,4);assert.deepEqual(data.legend,['km/h','<10','10–25','25–50','≥50']);
+        assert.equal(data.run,'2026-12-12T12:00:00.000Z');assert.equal(data.valid,'2026-12-12T18:00:00.000Z');
+        assert.equal(data.title,language==='th'?'ลมพยากรณ์ที่ 10 ม.':'Forecast wind at 10 m');
+        assert.match(data.times[0],language==='th'?/13.*01:00 ICT \(UTC\+7\)/:/12.*18:00 UTC/);
+        assert.match(data.times[1],language==='th'?/12.*19:00 ICT \(UTC\+7\)/:/12.*12:00 UTC/);
+        await page.locator('#wind-info').click();
+        assert(await page.locator('#wind-details').isHidden());
+        assert((await page.locator('#wind-panel').boundingBox()).height<=112,details);
+      }
+    }
+    assert.equal(options.requests,2);assert.deepEqual(errors,[]);
+  });
+}
+
+test('wind playback, satellite controls and cleanup remain independent',async t=>{
+  const options={wind:true,mobile:true};
+  const {page,errors}=await openMap(t,options);
+  await page.locator('#cloud-toggle').click();
+  await page.waitForFunction(()=>document.querySelector('#cloud-time').dateTime);
+  assert.equal(options.requests||0,0);
+  await page.locator('#wind-toggle').click();
+  await page.waitForFunction(()=>document.querySelector('#wind-valid').dateTime);
+  const time=await page.locator('#cloud-time').getAttribute('datetime');
+  await page.locator('#wind-play').click();
+  assert.equal(await page.locator('#wind-play').getAttribute('aria-pressed'),'true');
+  assert.equal(await page.locator('#cloud-time').getAttribute('datetime'),time);
+  await page.locator('#cloud-toggle').click();
+  await page.waitForFunction(()=>!testMap.getLayer('skycast-infrared')&&testMap.getLayer('skycast-wind'));
+  await page.locator('#wind-play').click();
+  await page.locator('#cloud-toggle').click();
+  await page.waitForFunction(()=>document.querySelector('#cloud-time').dateTime);
+  await page.locator('#wind-toggle').click();
+  assert(await page.evaluate(()=>!testMap.getLayer('skycast-wind')&&!!testMap.getLayer('skycast-infrared')));
+  assert.equal(options.requests,2);assert.deepEqual(errors,[]);
 });
 
 test('mobile satellite rows use the available width and refresh stays tappable beside Ask SKY',async t=>{
